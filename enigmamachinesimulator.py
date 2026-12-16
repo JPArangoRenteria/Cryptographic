@@ -1,16 +1,32 @@
+import argparse
 import sys
 
+
 class EnigmaMachine:
-    def __init__(self, rotor_order=[0, 1, 2], reflector='B', plugboard_connections={}):
+    def __init__(self, rotor_order=None, reflector='B', plugboard_connections=None):
+        if rotor_order is None:
+            rotor_order = [0, 1, 2]
+        if plugboard_connections is None:
+            plugboard_connections = {}
+        if len(rotor_order) != 3 or len(set(rotor_order)) != 3:
+            raise ValueError("rotor_order must contain three different rotor numbers")
+        if any(rotor not in range(3) for rotor in rotor_order):
+            raise ValueError("rotor numbers must be between 0 and 2")
+
         self.rotors = [
             "EKMFLGDQVZNTOWYHXUSPAIBRCJ",  # Rotor I
             "AJDKSIRUXBLHWTMCQGZNPYFVOE",  # Rotor II
             "BDFHJLCPRTXVZNYEIWGAKMUSQO"   # Rotor III
         ]
-        self.reflector = {
+        reflectors = {
             'B': "YRUHQSLDPXNGOKMIEBFZCWVJAT",
             'C': "FVPJIAOYEDRZXWGCTKUQSBNMHL"
-        }[reflector]
+        }
+        reflector = reflector.upper()
+        if reflector not in reflectors:
+            raise ValueError("reflector must be B or C")
+
+        self.reflector = reflectors[reflector]
         self.rotor_order = rotor_order
         self.rotor_positions = [0, 0, 0]
         self.plugboard = plugboard_connections
@@ -27,11 +43,12 @@ class EnigmaMachine:
 
     def forward_substitute(self, char, rotor, position):
         index = (ord(char) - ord('A') + position) % 26
-        return rotor[index]
+        return chr((ord(rotor[index]) - ord('A') - position) % 26 + ord('A'))
 
     def backward_substitute(self, char, rotor, position):
-        index = (rotor.index(char) - position) % 26
-        return chr(index + ord('A'))
+        shifted_char = chr((ord(char) - ord('A') + position) % 26 + ord('A'))
+        index = rotor.index(shifted_char)
+        return chr((index - position) % 26 + ord('A'))
 
     def substitute(self, char):
         char = self.plugboard_swap(char)
@@ -50,51 +67,88 @@ class EnigmaMachine:
         processed_message = ''
         for char in message:
             if char.isalpha():
-                self.rotate_rotors()
-                processed_char = self.substitute(char.upper())
-                processed_message += processed_char
+                if char.upper() not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+                    processed_message += char
+                else:
+                    self.rotate_rotors()
+                    processed_char = self.substitute(char.upper())
+                    processed_message += processed_char
+            else:
+                processed_message += char
         return processed_message
 
     def set_rotor_positions(self, positions):
-        if len(positions) == 3:
-            self.rotor_positions = positions
-        else:
-            print("Please provide positions for all three rotors.")
+        if len(positions) != 3:
+            raise ValueError("Please provide positions for all three rotors.")
+        if any(not isinstance(position, int) or position < 0 or position > 25 for position in positions):
+            raise ValueError("Rotor positions must be integers between 0 and 25.")
+        self.rotor_positions = list(positions)
 
 def get_plugboard_connections(input_str):
+    if isinstance(input_str, dict):
+        return input_str
+
     connections = {}
-    pairs = input_str.split()
+    used = set()
+    tokens = input_str.split()
+    if not tokens:
+        return connections
+
+    if all(len(token) == 2 for token in tokens):
+        pairs = tokens
+    elif all(len(token) == 1 for token in tokens) and len(tokens) % 2 == 0:
+        pairs = ["".join(tokens[index:index + 2]) for index in range(0, len(tokens), 2)]
+    else:
+        raise ValueError("Plugboard connections must be pairs such as 'AB CD' or 'A B C D'.")
+
     for pair in pairs:
-        if len(pair) == 2:
-            connections[pair[0].upper()] = pair[1].upper()
-            connections[pair[1].upper()] = pair[0].upper()
+        if len(pair) != 2:
+            raise ValueError("Each plugboard connection must contain exactly two letters.")
+        left, right = pair.upper()
+        if left not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" or right not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+            raise ValueError("Plugboard connections may contain only letters A-Z.")
+        if left == right:
+            raise ValueError("A letter cannot be connected to itself.")
+        if left in used or right in used:
+            raise ValueError("Each letter may appear in only one plugboard connection.")
+        used.update((left, right))
+        connections[left] = right
+        connections[right] = left
     return connections
 
-def main():
-    if len(sys.argv) < 5:
-        print("Usage: python enigma.py <rotor_positions> <reflector> <plugboard_connections> <message>")
-        print("Example: python enigma.py 1 2 3 B 'A B C D' 'HELLO WORLD'")
-        return
+def build_parser():
+    parser = argparse.ArgumentParser(
+        description="Encrypt or decrypt a message with a simplified Enigma-style machine."
+    )
+    parser.add_argument("positions", nargs=3, type=int, metavar="POSITION",
+                        help="initial rotor positions (0-25)")
+    parser.add_argument("reflector", metavar="REFLECTOR", choices=("B", "C"),
+                        help="reflector name")
+    parser.add_argument("plugboard", metavar="PLUGBOARD",
+                        help="space-separated letter pairs, for example 'A B C D'")
+    parser.add_argument("message", metavar="MESSAGE",
+                        help="message to process")
+    return parser
 
-    rotor_positions = [int(pos) for pos in sys.argv[1:4]]
-    reflector = sys.argv[4].upper()
-    plugboard_connections = get_plugboard_connections(sys.argv[5])
-    message = sys.argv[6]
 
-    enigma = EnigmaMachine(reflector=reflector, plugboard_connections=plugboard_connections)
-    enigma.set_rotor_positions(rotor_positions)
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
 
-    encrypted_text = enigma.process_message(message)
-    print("Encrypted:", encrypted_text)
+    try:
+        plugboard_connections = get_plugboard_connections(args.plugboard)
+        enigma = EnigmaMachine(reflector=args.reflector,
+                               plugboard_connections=plugboard_connections)
+        enigma.set_rotor_positions(args.positions)
+    except ValueError as error:
+        parser.error(str(error))
 
-    # Reset the rotor positions to the initial state for decryption
-    enigma.set_rotor_positions(rotor_positions)
-
-    decrypted_text = enigma.process_message(encrypted_text)
-    print("Decrypted:", decrypted_text)
+    result = enigma.process_message(args.message)
+    print(result)
+    return 0
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
 
 
 
